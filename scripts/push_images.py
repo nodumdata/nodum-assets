@@ -41,6 +41,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 DOCKERFILE = ROOT / "shared" / "Dockerfile"
 PLATFORMS = "linux/amd64,linux/arm64"
+# El driver `docker` no construye varias plataformas a la vez; este builder, `docker-container`, sí.
+BUILDER = "nodum-assets"
 ENTRYPOINT = "python /app/main.py"
 HUB_AUTH_KEY = "https://index.docker.io/v1/"
 REGISTRY = "https://registry-1.docker.io"
@@ -247,6 +249,13 @@ def curl(*args: str) -> str:
     return result.stdout
 
 
+def ensure_builder() -> None:
+    """Crea el builder multiplataforma la primera vez."""
+    found = subprocess.run(["docker", "buildx", "inspect", BUILDER], capture_output=True, check=False)
+    if found.returncode != 0:
+        run(["docker", "buildx", "create", "--name", BUILDER, "--driver", "docker-container"], quiet=True)
+
+
 def push(algorithm: AlgorithmSource, namespace: str, version: str, force: bool) -> dict[str, object]:
     repository = algorithm.repository(namespace)
     reference = f"{repository}:{version}"
@@ -255,7 +264,8 @@ def push(algorithm: AlgorithmSource, namespace: str, version: str, force: bool) 
         print(f"\n· {algorithm.name}: {reference} ya está en Docker Hub; no se vuelve a subir")
     else:
         print(f"\n→ {algorithm.name}: construyendo y subiendo {reference} ({PLATFORMS})")
-        run(["docker", "buildx", "build", "--platform", PLATFORMS, "-f", str(DOCKERFILE),
+        ensure_builder()
+        run(["docker", "buildx", "build", "--builder", BUILDER, "--platform", PLATFORMS, "-f", str(DOCKERFILE),
              "--build-arg", f"ALGORITHM={algorithm.build_arg}", "-t", reference, "--push", "."], quiet=True)
     digest = public_digest(repository, version)
     return {"algorithm": algorithm.name, "theme": algorithm.theme, "image": reference, "entrypoint": ENTRYPOINT,
