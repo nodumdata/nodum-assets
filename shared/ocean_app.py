@@ -1,8 +1,12 @@
-"""Lo común a todos los algoritmos: el contrato con ocean-node y la clase base.
+"""Lo común a todos los algoritmos: el contrato con el nodo y la clase base.
 
-Cada algoritmo hereda de `Algorithm`, declara sus parámetros e implementa `run`. `OceanApp` lo
-ejecuta como espera el nodo: entradas en /data/inputs, parámetros en
-/data/inputs/algoCustomData.json y salidas en /data/outputs.
+Cada algoritmo hereda de `Algorithm`, declara sus parámetros e implementa `run`. La misma imagen
+corre en dos nodos, y `main` elige el contrato por lo que encuentra:
+
+- `NodumApp`, si existe /job/spec.json (nodum-connector): el fichero dice dónde está cada entrada,
+  los parámetros y dónde va cada salida declarada.
+- `OceanApp`, si no (ocean-node): entradas en /data/inputs, parámetros en
+  /data/inputs/algoCustomData.json y salidas en /data/outputs.
 """
 
 from __future__ import annotations
@@ -14,6 +18,7 @@ import logging
 import os
 import sys
 from abc import ABC, abstractmethod
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import ClassVar, Literal
@@ -84,17 +89,22 @@ class Parameters:
 
 
 class Outputs:
-    """La carpeta de salidas: lo único que sale del nodo."""
+    """Las salidas: lo único que sale del nodo. `place` dice dónde va cada una por su nombre."""
 
-    def __init__(self, directory: Path) -> None:
-        self.directory = directory
+    def __init__(self, place: Callable[[str], Path]) -> None:
+        self._place = place
+
+    @classmethod
+    def in_directory(cls, directory: Path) -> Outputs:
+        return cls(lambda name: directory / name)
 
     def write_json(self, name: str, data: object) -> None:
         self.write_text(name, json.dumps(data, ensure_ascii=False, indent=2) + "\n")
 
     def write_text(self, name: str, text: str) -> None:
-        self.directory.mkdir(parents=True, exist_ok=True)
-        (self.directory / name).write_text(text, encoding="utf-8")
+        path = self._place(name)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
 
 
 @dataclass(frozen=True)
@@ -115,6 +125,16 @@ class Algorithm(ABC):
         """Lee `job.inputs`, escribe en `job.outputs` y deja en el log lo que ha hecho."""
 
 
+def _execute(algorithm: Algorithm, job: Job) -> int:
+    logging.basicConfig(level=logging.INFO, format="%(message)s", stream=sys.stdout)
+    try:
+        algorithm.run(job)
+    except AlgorithmError as error:
+        log.error("%s", error)
+        return error.exit_code
+    return 0
+
+
 class OceanApp:
     """Ejecuta un algoritmo como lo hace ocean-node."""
 
@@ -133,19 +153,13 @@ class OceanApp:
         )
 
     def run(self, algorithm: Algorithm) -> int:
-        logging.basicConfig(level=logging.INFO, format="%(message)s", stream=sys.stdout)
         job = Job(
             inputs=self._input_files(),
             parameters=Parameters(algorithm.parameters, self._received_parameters()),
-            outputs=Outputs(self._outputs),
+            outputs=Outputs.in_directory(self._outputs),
             data_root=self._inputs.parent,
         )
-        try:
-            algorithm.run(job)
-        except AlgorithmError as error:
-            log.error("%s", error)
-            return error.exit_code
-        return 0
+        return _execute(algorithm, job)
 
     def _input_files(self) -> tuple[Path, ...]:
         files = (p for p in self._inputs.rglob("*") if p.is_file() and p.name != self.PARAMETERS_FILE)
@@ -158,6 +172,57 @@ class OceanApp:
         except (OSError, json.JSONDecodeError):
             return {}
         return data if isinstance(data, dict) else {}
+
+
+class NodumApp:
+    """Ejecuta un algoritmo como lo hace nodum-connector.
+
+    Cada entrada de `inputs` es una carpeta (un activo) o un fichero (un artefacto). Una salida va
+    a la ruta de la salida declarada con su nombre: `line-count.json` va a `line_count`, porque el
+    nodo nombra las salidas con minúsculas, cifras y `_`. Una salida sin declarar es un error."""
+
+    SPEC = "/job/spec.json"
+
+    def __init__(self, spec: dict[str, object]) -> None:
+        self._spec = spec
+
+    @classmethod
+    def present(cls) -> bool:
+        return Path(os.environ.get("NODUM_SPEC", cls.SPEC)).is_file()
+
+    @classmethod
+    def from_environment(cls) -> NodumApp:
+        """/job/spec.json, o el fichero de NODUM_SPEC para probar en local."""
+        path = Path(os.environ.get("NODUM_SPEC", cls.SPEC))
+        return cls(json.loads(path.read_text(encoding="utf-8")))
+
+    def run(self, algorithm: Algorithm) -> int:
+        received = self._spec.get("parameters")
+        job = Job(
+            inputs=self._input_files(),
+            parameters=Parameters(algorithm.parameters, received if isinstance(received, dict) else {}),
+            outputs=Outputs(self._output_path),
+            data_root=Path(self.SPEC).parent,
+        )
+        return _execute(algorithm, job)
+
+    def _entries(self, key: str) -> list[dict[str, object]]:
+        entries = self._spec.get(key)
+        return [e for e in entries if isinstance(e, dict)] if isinstance(entries, list) else []
+
+    def _input_files(self) -> tuple[Path, ...]:
+        files: list[Path] = []
+        for entry in self._entries("inputs"):
+            path = Path(str(entry["path"]))
+            files += [path] if path.is_file() else sorted(p for p in path.rglob("*") if p.is_file())
+        return tuple(files)
+
+    def _output_path(self, name: str) -> Path:
+        wanted = Path(name).stem.replace("-", "_")
+        for entry in self._entries("outputs"):
+            if entry.get("name") == wanted:
+                return Path(str(entry["path"]))
+        raise AlgorithmError(f"El nodo no declara la salida {wanted!r} (de {name})")
 
 
 def read_records(path: Path) -> list[Record]:
@@ -174,4 +239,5 @@ def read_records(path: Path) -> list[Record]:
 
 
 def main(algorithm: Algorithm) -> None:
-    sys.exit(OceanApp.from_environment().run(algorithm))
+    app = NodumApp.from_environment() if NodumApp.present() else OceanApp.from_environment()
+    sys.exit(app.run(algorithm))

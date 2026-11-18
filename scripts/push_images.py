@@ -3,11 +3,13 @@
 Cada uno sube a su espacio de Docker Hub (su usuario o una organización suya) con sus credenciales:
 las de `docker login`, que guarda Docker, no este script. Por cada algoritmo:
 
-1. Construye la imagen para linux/amd64, como la ejecuta el nodo.
-2. La sube como `<espacio>/nodum-<algoritmo>:<versión>`.
+1. Construye la imagen para linux/amd64 y linux/arm64: los nodos de Nodum son amd64 y un lab en un
+   Mac es arm64.
+2. La sube como `<espacio>/nodum-<algoritmo>:<versión>`, un índice con las dos.
 3. Resuelve su digest sin credenciales, como lo hará Nodum: si no puede, el repositorio es privado y
    el nodo no podrá descargarla.
-4. Imprime lo que pide Nodum al publicar un algoritmo de tipo imagen, con sus parámetros.
+4. Imprime lo que pide Nodum al publicar un algoritmo de tipo imagen, con sus parámetros, y el digest
+   de cada arquitectura: ocean-node compara la arquitectura de la imagen con la de su entorno.
 
 Una etiqueta que ya está en Docker Hub no se vuelve a subir (se salta y se dan sus datos): quien
 confió en ella la tiene fijada por su digest. Para un cambio, una versión nueva (`--version`);
@@ -38,7 +40,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 DOCKERFILE = ROOT / "shared" / "Dockerfile"
-PLATFORM = "linux/amd64"
+PLATFORMS = "linux/amd64,linux/arm64"
 ENTRYPOINT = "python /app/main.py"
 HUB_AUTH_KEY = "https://index.docker.io/v1/"
 REGISTRY = "https://registry-1.docker.io"
@@ -227,6 +229,17 @@ def public_digest(repository: str, tag: str) -> str | None:
     return None
 
 
+def platform_digests(repository: str, tag: str) -> dict[str, str]:
+    """El digest de cada arquitectura del índice (`amd64`, `arm64`), sin las atestaciones."""
+    token_url = f"https://auth.docker.io/token?service=registry.docker.io&scope=repository:{repository}:pull"
+    token = json.loads(curl("-fsS", token_url))["token"]
+    body = curl("-fsS", "-H", f"Accept: {MANIFEST_TYPES}", "-H", f"Authorization: Bearer {token}",
+                f"{REGISTRY}/v2/{repository}/manifests/{tag}")
+    manifests = json.loads(body).get("manifests", [])
+    return {m["platform"]["architecture"]: m["digest"] for m in manifests
+            if m.get("platform", {}).get("architecture") not in (None, "unknown")}
+
+
 def curl(*args: str) -> str:
     result = subprocess.run(["curl", "--max-time", "20", *args], capture_output=True, text=True, check=False)
     if result.returncode != 0:
@@ -241,14 +254,13 @@ def push(algorithm: AlgorithmSource, namespace: str, version: str, force: bool) 
     if existing and not force:
         print(f"\n· {algorithm.name}: {reference} ya está en Docker Hub; no se vuelve a subir")
     else:
-        print(f"\n→ {algorithm.name}: construyendo {reference} ({PLATFORM})")
-        run(["docker", "buildx", "build", "--platform", PLATFORM, "-f", str(DOCKERFILE),
-             "--build-arg", f"ALGORITHM={algorithm.build_arg}", "-t", reference, "--load", "."], quiet=True)
-        print(f"→ {algorithm.name}: subiendo")
-        run(["docker", "push", "-q", reference], quiet=True)
+        print(f"\n→ {algorithm.name}: construyendo y subiendo {reference} ({PLATFORMS})")
+        run(["docker", "buildx", "build", "--platform", PLATFORMS, "-f", str(DOCKERFILE),
+             "--build-arg", f"ALGORITHM={algorithm.build_arg}", "-t", reference, "--push", "."], quiet=True)
     digest = public_digest(repository, version)
     return {"algorithm": algorithm.name, "theme": algorithm.theme, "image": reference, "entrypoint": ENTRYPOINT,
             "digest": digest, "public": digest is not None, "pushed": not existing or force,
+            "platforms": platform_digests(repository, version) if digest else {},
             "parameters": algorithm.parameters()}
 
 
@@ -261,6 +273,9 @@ def report(results: list[dict[str, object]]) -> None:
         print(f"    Entrypoint  {r['entrypoint']}")
         if r["public"]:
             print(f"    Digest      {r['digest']}  (Nodum lo resuelve solo; sirve para comprobar)")
+            platforms: dict[str, str] = r["platforms"]  # type: ignore[assignment]
+            for architecture, digest in platforms.items():
+                print(f"    {architecture:<11} {digest}")
         else:
             repo = str(r["image"]).rsplit(":", 1)[0]
             print(f"    ⚠ No se ve sin credenciales: hazlo público en https://hub.docker.com/r/{repo} "
@@ -276,7 +291,7 @@ def main() -> int:
     parser.add_argument("target", nargs="?",
                         help="Un algoritmo (line_count), una carpeta (generic) o «all». Sin nada, pregunta.")
     parser.add_argument("--namespace", help="Usuario u organización de Docker Hub. Por defecto, el del login.")
-    parser.add_argument("--version", default="0.2.0", help="Etiqueta de las imágenes (por defecto 0.2.0).")
+    parser.add_argument("--version", default="0.3.0", help="Etiqueta de las imágenes (por defecto 0.3.0).")
     parser.add_argument("--force", action="store_true", help="Vuelve a subir una etiqueta que ya existe.")
     parser.add_argument("--json", type=Path, help="Además, guarda el resultado en este fichero JSON.")
     args = parser.parse_args()
