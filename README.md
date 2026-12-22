@@ -17,7 +17,7 @@ Primero, qué tipo de cosa es: `datasets/` (lo que se publica para que otros lo 
 | [`datasets/marine/`](datasets/marine/) | Pesca: un año de primera venta en lonjas de Galicia |
 | [`datasets/health/`](datasets/health/) | Salud: pacientes de atención primaria con y sin diabetes tipo 2 |
 | [`datasets/federated/`](datasets/federated/) | Lunas: tres silos no-IID, su unión para el centralizado y el test común |
-| [`shared/`](shared/) | El contrato con ocean-node (`ocean_app.py`) y el Dockerfile de las imágenes |
+| [`shared/`](shared/) | El contrato con el nodo, ocean-node o nodum-connector (`ocean_app.py`), y el Dockerfile de las imágenes |
 | [`scripts/`](scripts/) | `push_images.py`, que sube las imágenes a Docker Hub |
 | [`brand/logos/`](brand/logos/) | Los logos de Nodum en SVG, para fondo claro y oscuro |
 
@@ -25,9 +25,11 @@ Primero, qué tipo de cosa es: `datasets/` (lo que se publica para que otros lo 
 
 Python, solo la biblioteca estándar y sin red. Dos formas:
 
-- **Con imagen** (`line_count.py`): importa `shared/ocean_app.py`, que cumple el contrato con el nodo
-  (entradas en `/data/inputs`, parámetros en `algoCustomData.json`, salidas en `/data/outputs`). Se
-  construye con `shared/Dockerfile` como `docker.io/rekodes/nodum-<algoritmo>:0.2.0`.
+- **Con imagen** (`line_count.py`): importa `shared/ocean_app.py`, que cumple el contrato de los dos
+  nodos. En ocean-node, entradas en `/data/inputs`, parámetros en `algoCustomData.json` y salidas en
+  `/data/outputs`. En nodum-connector, `/job/spec.json` dice dónde está cada entrada y cada salida
+  declarada: `line-count.json` va a la salida `line_count`. Se construye con `shared/Dockerfile` como
+  `docker.io/rekodes/nodum-<algoritmo>:0.3.0`, para amd64 y arm64.
 - **Script** (`data_quality.py`, `fedavg_mlp.py`): un fichero suelto que corre en un entorno de Nodum (`python-3.15`).
   Se publica desde GitHub, con el commit fijado.
 

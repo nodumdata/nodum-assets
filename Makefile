@@ -2,7 +2,7 @@
 SHELL := /bin/bash
 
 REGISTRY ?= docker.io/rekodes
-VERSION ?= 0.2.0
+VERSION ?= 0.3.0
 PLATFORM ?= linux/amd64
 # Cada temática tiene su carpeta en datasets/ y en algorithms/; generic/ vale para cualquiera.
 THEMES := $(patsubst datasets/%/,%,$(wildcard datasets/*/))

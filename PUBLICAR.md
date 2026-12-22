@@ -33,7 +33,7 @@ Una ficha por asset, en el orden del formulario de **Publicar**. Lo que va en `c
 |---|---|---|
 | Tipo | Qué publicas | Un algoritmo |
 | | Tipo de algoritmo | Imagen y código de GitHub |
-| Origen | Imagen con etiqueta | `docker.io/rekodes/nodum-line-count:0.2.0` |
+| Origen | Imagen con etiqueta | `docker.io/rekodes/nodum-line-count:0.3.0` |
 | | Entrypoint | `python /app/main.py` |
 | | Fichero de GitHub | `github.com/Rekodes/nodum-assets/blob/main/algorithms/generic/line_count.py` |
 | Datos | Nombre | `Contar líneas` |
